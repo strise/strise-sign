@@ -1,0 +1,18 @@
+# Kept out of the image build: what is installed or built inside it, local
+# data and secrets, and what only development and CI use.
+.git
+.github
+.claude
+.next
+node_modules
+.data
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+test-results
+playwright-report
+e2e
+Dockerfile
+.dockerignore

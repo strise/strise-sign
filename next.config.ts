@@ -11,6 +11,9 @@ const { version } = JSON.parse(readFileSync("./package.json", "utf8")) as {
 };
 
 const nextConfig: NextConfig = {
+  // NEXT_OUTPUT=standalone builds a self-contained server for a container
+  // (see Dockerfile). Unset, the build is the one Vercel and `next start` use.
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   env: {
     NEXT_PUBLIC_SIGNUDOC_VERSION: version,
     // Whether Vercel BotID is on, decided once at build time so the browser
@@ -31,6 +34,12 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // Google's SDKs read their own files at runtime, so they are loaded from
+  // node_modules rather than bundled. Both are only loaded when configured.
+  serverExternalPackages: [
+    "@google-cloud/cloud-sql-connector",
+    "@google-cloud/storage",
+  ],
   // Finished PDFs are drawn with fonts read from disk at runtime, cut down
   // by a WebAssembly subsetter (src/lib/services/pdf-fonts.ts). Listing the
   // files here makes sure they are copied into the deployed functions.
