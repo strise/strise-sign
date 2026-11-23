@@ -357,7 +357,7 @@ Away from Vercel, a few things Vercel does for you are yours to set:
 - `BETTER_AUTH_SECRET`, at least 32 characters (`openssl rand -hex 32`). Without it a secret is derived from the database password, which must then be at least 12 characters long.
 - `RESEND_API_KEY`, from your Resend account.
 - Files are kept on the machine's disk under `.data/storage` (`STORAGE_LOCAL_DIR` changes where), so that disk must survive restarts. To use a Vercel Blob store from elsewhere, set `BLOB_READ_WRITE_TOKEN`.
-- Leave `EMAIL_DRIVER` unset. The capture driver is for development only.
+- Leave `EMAIL_DRIVER` unset to send through Resend, or set it to `mailgun` (see [Google Cloud](#google-cloud)). The capture driver is for development only.
 
 Self-hosted operators are responsible for:
 
@@ -365,3 +365,36 @@ Self-hosted operators are responsible for:
 - keeping the support address pointed at a mailbox someone reads, and verifying a sending domain for email;
 - configuring retention, consent, and compliance requirements for their own deployment; and
 - scheduling the [daily cleanup](#daily-cleanup) if they are not on Vercel, where it is scheduled for them.
+
+### Google Cloud
+
+The repository has a `Dockerfile` that builds the app into one container image. When the container starts it applies any new migrations, then serves the app on `$PORT`, so it runs as it is on Cloud Run. Build it with `docker build`, or with Cloud Build, and push it to Artifact Registry.
+
+Cloud Run takes requests of up to 32 MiB. The largest PDF the app takes is 20 MiB, and a request with one in it is at most 21 MiB, so uploads fit.
+
+The app finds Google credentials by itself: on Cloud Run they are those of the service account the service runs as. Give that account access to the bucket and the database, and set these:
+
+| Variable                                                    | What it does                                                                                                                                                                                                         |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_DRIVER=gcs`, `GCS_BUCKET`                          | Keep files in this Cloud Storage bucket. Keep the bucket private: every file is read through the app. The service account needs the Storage Object User role on it.                                                  |
+| `EMAIL_DRIVER=mailgun`, `MAILGUN_API_KEY`, `MAILGUN_DOMAIN` | Send email through Mailgun from `MAILGUN_DOMAIN`, a sending domain set up in Mailgun. Until a sender is saved in Settings, mail comes from `notifications@` that domain.                                             |
+| `MAILGUN_API_URL`                                           | `https://api.eu.mailgun.net` for a domain in Mailgun's EU region. `https://api.mailgun.net` when unset.                                                                                                              |
+| `CLOUD_SQL_INSTANCE`                                        | The instance connection name, `project:region:instance`. The app then connects through the Cloud SQL connector and signs in as the service account, with no password (IAM database authentication).                  |
+| `CLOUD_SQL_IP_TYPE`                                         | `PRIVATE` (the default), `PUBLIC` or `PSC`. A private address needs the service to reach the instance's network, for example with Direct VPC egress.                                                                 |
+| `DATABASE_URL`                                              | With `CLOUD_SQL_INSTANCE` it only names the user and the database: `postgres://NAME%40PROJECT.iam@localhost/DATABASE`, with the service account's address less `.gserviceaccount.com`, and its `@` written as `%40`. |
+| `BETTER_AUTH_SECRET`                                        | Needed with `CLOUD_SQL_INSTANCE`, because there is no database password to derive one from.                                                                                                                          |
+| `DATABASE_POOL_MAX`                                         | How many database connections each instance keeps open. 10 when unset. Keep instances times this under the database's connection limit.                                                                              |
+
+The instance needs the `cloudsql.iam_authentication` flag on. The service account needs the Cloud SQL Client and Cloud SQL Instance User roles, and a database user of the IAM service account type made for it. That user also needs rights on the database's tables; the simplest is to make it the owner of the database before the first start.
+
+Email settings in Settings work differently with Mailgun. The domain and its DNS records are checked in Mailgun, not in the app, so Settings asks for a test email instead. Mailgun cannot drop a message that is sent twice, as Resend does, so a job that is retried after a failure can send a notice twice. Attachments are smaller, up to 18 MB, to fit Mailgun's 25 MB message limit; above that the finished document is sent as a link.
+
+Uploads go through the app with Cloud Storage, as with local disk: sending a PDF straight from the browser to the store works only with Vercel Blob. The daily backup also works only with Blob, and does nothing with Cloud Storage; use the bucket's object versioning and Cloud SQL's own backups instead.
+
+The three jobs Vercel runs from `vercel.json` need a scheduler, such as Cloud Scheduler. Each takes a `GET` or a `POST`. Set `RETENTION_JOB_SECRET` (or `CRON_SECRET`) and send it as `Authorization: Bearer <secret>`; without a secret, anyone may call them, and each runs at most as often as shown.
+
+| Path                      | When                        | Without a secret         |
+| ------------------------- | --------------------------- | ------------------------ |
+| `/api/internal/retention` | Once a day                  | At most once an hour     |
+| `/api/internal/webhooks`  | Every few minutes, or daily | At most once a minute    |
+| `/api/internal/backup`    | Once a day, with Blob only  | At most once in 20 hours |
