@@ -4,11 +4,13 @@ import path from "node:path";
 
 import { Resend } from "resend";
 
+import { DEFAULT_SENDER_LOCAL_PART } from "../sending-domain.ts";
 import { getSettings } from "../settings.ts";
 import { type EmailTemplateKind } from "../types/domain.ts";
 import { getEnv, isLocalDeployment, type EnvSource } from "../utils/env.ts";
 import { buildEmailAddresses, type EmailAddresses } from "./email-addresses.ts";
 import { CAPTURED_MESSAGE_ID_PREFIX } from "./captured-email.ts";
+import { createMailgunEmailService, readMailgunSettings } from "./mailgun.ts";
 import {
   assertServiceConfig,
   ServiceConfigurationError,
@@ -22,7 +24,7 @@ const EMAIL_ENV_KEYS = ["RESEND_API_KEY"] as const;
 const DEFAULT_CAPTURE_DIR = ".data/outbox";
 const DEFAULT_CAPTURE_SENDER_ADDRESS = "dev@signudoc.localhost";
 
-export type EmailDriver = "capture" | "resend";
+export type EmailDriver = "capture" | "mailgun" | "resend";
 
 export type EmailAttachment = {
   content: Uint8Array;
@@ -37,12 +39,24 @@ export type EmailAttachment = {
  */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
+/**
+ * Mailgun takes 25 MB per message, base64-encoded attachments included, so
+ * a little under three quarters of that is left for the files.
+ */
+const MAX_MAILGUN_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+
 export function fitsAsAttachments(
   attachments: readonly EmailAttachment[],
+  env: EnvSource = process.env,
 ): boolean {
+  const limit =
+    resolveEmailDriver(env) === "mailgun"
+      ? MAX_MAILGUN_ATTACHMENT_BYTES
+      : MAX_ATTACHMENT_BYTES;
+
   return (
     attachments.reduce((total, item) => total + item.content.byteLength, 0) <=
-    MAX_ATTACHMENT_BYTES
+    limit
   );
 }
 
@@ -72,6 +86,8 @@ type CreateEmailServiceOptions = {
   /** Replaced in tests, where there is no database to read settings from. */
   resolveAddresses?: () => Promise<EmailAddresses>;
   resendClient?: Resend;
+  /** Replaced in tests, where nothing may reach Mailgun. */
+  fetch?: typeof globalThis.fetch;
   /** Replaced in tests, so that they do not really wait. */
   wait?: (milliseconds: number) => Promise<void>;
 };
@@ -193,12 +209,16 @@ export function resolveEmailDriver(env: EnvSource = process.env): EmailDriver {
     return "resend";
   }
 
-  if (configuredDriver === "capture" || configuredDriver === "resend") {
+  if (
+    configuredDriver === "capture" ||
+    configuredDriver === "mailgun" ||
+    configuredDriver === "resend"
+  ) {
     return configuredDriver;
   }
 
   throw new Error(
-    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "resend" or "capture".`,
+    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "resend", "mailgun" or "capture".`,
   );
 }
 
@@ -289,15 +309,36 @@ function createCaptureEmailService(
   };
 }
 
+/** The addresses this install sends from, given its settings. */
+export function emailAddressesFor(
+  settings: Parameters<typeof buildEmailAddresses>[0],
+  env: EnvSource = process.env,
+): EmailAddresses {
+  switch (resolveEmailDriver(env)) {
+    case "capture":
+      return buildEmailAddresses(settings, DEFAULT_CAPTURE_SENDER_ADDRESS);
+    case "mailgun": {
+      // Until a sender is saved, mail goes out from the domain Mailgun is
+      // set up to send from.
+      const domain = readMailgunSettings(env)?.domain;
+
+      return domain
+        ? buildEmailAddresses(
+            settings,
+            `${DEFAULT_SENDER_LOCAL_PART}@${domain}`,
+          )
+        : buildEmailAddresses(settings);
+    }
+    case "resend":
+      return buildEmailAddresses(settings);
+  }
+}
+
 /** The addresses this install sends from, as configured right now. */
 export async function resolveEmailAddresses(
   env: EnvSource = process.env,
 ): Promise<EmailAddresses> {
-  const settings = await getSettings(env);
-
-  return resolveEmailDriver(env) === "capture"
-    ? buildEmailAddresses(settings, DEFAULT_CAPTURE_SENDER_ADDRESS)
-    : buildEmailAddresses(settings);
+  return emailAddressesFor(await getSettings(env), env);
 }
 
 /** What a sender is told when an action needs email and none is connected. */
@@ -353,12 +394,17 @@ export function createLazyEmailService(
 
 export function createEmailService({
   env = process.env,
+  fetch,
   resolveAddresses = () => resolveEmailAddresses(env),
   resendClient,
   wait = waitFor,
 }: CreateEmailServiceOptions = {}): EmailService {
   if (!resendClient && resolveEmailDriver(env) === "capture") {
     return createCaptureEmailService(env, resolveAddresses);
+  }
+
+  if (!resendClient && resolveEmailDriver(env) === "mailgun") {
+    return createMailgunEmailService({ env, fetch, resolveAddresses, wait });
   }
 
   if (!resendClient) {

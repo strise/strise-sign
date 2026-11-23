@@ -709,6 +709,7 @@ function EmailSetupPanel() {
   const canSendTest =
     status !== null &&
     status.state !== "missing_key" &&
+    status.state !== "mailgun_missing_config" &&
     status.state !== "capture";
 
   return (
@@ -938,6 +939,44 @@ function describeEmailStatus(status: EmailStatus): {
         ],
         ready: true,
         title: "Email is working",
+      };
+    case "mailgun": {
+      const senderDomain = status.senderAddress.split("@").pop() ?? "";
+      const matchesDomain =
+        senderDomain === status.mailgunDomain ||
+        senderDomain.endsWith(`.${status.mailgunDomain}`);
+
+      return {
+        lines: [
+          `Emails are sent through Mailgun from ${status.senderAddress}.`,
+          ...(matchesDomain
+            ? []
+            : [
+                `Mailgun sends from ${status.mailgunDomain}, so mail from another domain may be marked as spam or turned away. Use an address at ${status.mailgunDomain} in "Send email from" above.`,
+              ]),
+          ...(status.tested
+            ? []
+            : [
+                "The domain is set up in Mailgun, not here. Send yourself a test email: if it arrives, email is working.",
+              ]),
+        ],
+        ready: status.tested && matchesDomain,
+        title: status.tested ? "Email is working" : "Send a test email",
+      };
+    }
+    case "mailgun_missing_config":
+      return {
+        lines: [
+          `Email is set to go through Mailgun, but ${status.variables.join(" and ")} ${status.variables.length === 1 ? "is" : "are"} not set, so nothing can be sent.`,
+        ],
+        ready: false,
+        steps: [
+          {
+            text: `Set ${status.variables.join(" and ")} where this site runs.`,
+          },
+          { text: "Restart the app, then reload this page." },
+        ],
+        title: "Email is not connected",
       };
     case "error":
       return {

@@ -6,7 +6,8 @@ import {
   getAddressDomain,
   isResendTestSender,
 } from "./services/email-addresses.ts";
-import { resolveEmailDriver } from "./services/email.ts";
+import { emailAddressesFor, resolveEmailDriver } from "./services/email.ts";
+import { MAILGUN_ENV_KEYS, readMailgunSettings } from "./services/mailgun.ts";
 import {
   getSettings,
   markEmailReady,
@@ -63,6 +64,19 @@ export type EmailStatus =
       senderAddress: string;
     }
   | { state: "ready"; domain: string; senderAddress: string }
+  /**
+   * Sending through Mailgun, whose domains are set up in Mailgun itself.
+   * Only a test email can tell whether it works; `tested` says one has
+   * since the sender was last changed.
+   */
+  | {
+      state: "mailgun";
+      mailgunDomain: string;
+      senderAddress: string;
+      tested: boolean;
+    }
+  /** EMAIL_DRIVER=mailgun without the settings it needs. */
+  | { state: "mailgun_missing_config"; variables: string[] }
   | { state: "error"; message: string; senderAddress: string };
 
 /** The parts of the Resend SDK used here. Replaced by a fake in tests. */
@@ -389,6 +403,15 @@ async function inspectEmail({
     };
   }
 
+  if (!domainsClient && resolveEmailDriver(env) === "mailgun") {
+    return {
+      client: null,
+      domainId: null,
+      markReady: noop,
+      status: await describeMailgun(env, settings),
+    };
+  }
+
   const client = domainsClient ?? createDomainsClient(env);
 
   if (!client) {
@@ -456,6 +479,30 @@ async function inspectEmail({
     domainId: match.id,
     // The records are filled in by the caller.
     status: { domain, records: [], senderAddress, state: "domain_pending" },
+  };
+}
+
+async function describeMailgun(
+  env: EnvSource,
+  settings: ResolvedSettings | undefined,
+): Promise<EmailStatus> {
+  const mailgun = readMailgunSettings(env);
+
+  if (!mailgun) {
+    return {
+      state: "mailgun_missing_config",
+      variables: MAILGUN_ENV_KEYS.filter((name) => !readEnv(env, name)),
+    };
+  }
+
+  const resolvedSettings = settings ?? (await getSettings(env));
+  const { senderAddress } = emailAddressesFor(resolvedSettings, env);
+
+  return {
+    mailgunDomain: mailgun.domain,
+    senderAddress: extractEmailAddress(senderAddress),
+    state: "mailgun",
+    tested: resolvedSettings.emailReadyAt !== null,
   };
 }
 
@@ -557,8 +604,15 @@ export function emailNeedsAttention(
   env: EnvSource = process.env,
 ): boolean {
   try {
-    if (resolveEmailDriver(env) === "capture") {
-      return false;
+    switch (resolveEmailDriver(env)) {
+      case "capture":
+        return false;
+      // Mailgun's domain is checked in Mailgun, not here, so only missing
+      // settings are known to stop mail.
+      case "mailgun":
+        return readMailgunSettings(env) === null;
+      case "resend":
+        break;
     }
   } catch {
     return true;
