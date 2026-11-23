@@ -55,7 +55,7 @@ export async function openTestDatabase(): Promise<pg.Pool> {
   }
 
   await ensureDatabaseExists(connectionString, name);
-  await runMigrations({ connectionString, log: () => undefined });
+  await runMigrations({ connectionString, env: {}, log: () => undefined });
 
   return new pg.Pool({ connectionString, max: 12 });
 }

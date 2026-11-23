@@ -24,6 +24,7 @@ import {
   restoreDatabase,
   restoreFiles,
 } from "../src/lib/backup.ts";
+import { resolveConnectionConfig } from "../db/cloud-sql.mjs";
 import { runMigrations } from "../db/migrate.mjs";
 
 function readArgument(name: string): string | null {
@@ -91,7 +92,8 @@ async function main() {
     console.log("Applying migrations…");
     await runMigrations({ connectionString });
 
-    const database = new pg.Pool({ connectionString, max: 2 });
+    const connection = await resolveConnectionConfig(connectionString);
+    const database = new pg.Pool({ ...connection.config, max: 2 });
 
     try {
       console.log(`Restoring ${backupPath}…`);
@@ -117,6 +119,7 @@ async function main() {
       );
     } finally {
       await database.end();
+      connection.close();
     }
   }
 

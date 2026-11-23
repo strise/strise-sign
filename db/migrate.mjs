@@ -16,9 +16,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import pg from "pg";
 
+import { resolveConnectionConfig } from "./cloud-sql.mjs";
 import {
   DATABASE_URL_VARIABLES,
-  normalizeDatabaseUrl,
   resolveMigrationDatabaseUrl,
 } from "./database-url.mjs";
 
@@ -38,18 +38,34 @@ export async function listMigrationFiles(
   return entries.filter((entry) => entry.endsWith(".sql")).sort();
 }
 
+/**
+ * @param {{
+ *   connectionString: string,
+ *   env?: Readonly<Record<string, string | undefined>>,
+ *   log?: (message: string) => void,
+ *   migrationsDir?: string,
+ * }} options `env` decides whether to connect through Cloud SQL (see
+ *   db/cloud-sql.mjs); `{}` connects straight to the URL.
+ */
 export async function runMigrations({
   connectionString,
+  env = process.env,
   log = console.log,
   migrationsDir = DEFAULT_MIGRATIONS_DIR,
 }) {
+  const connection = await resolveConnectionConfig(connectionString, env);
   const client = new pg.Client({
+    ...connection.config,
     application_name: "signudoc-migrate",
-    connectionString: normalizeDatabaseUrl(connectionString),
     connectionTimeoutMillis: 15_000,
   });
 
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
 
   try {
     await client.query("select pg_advisory_lock($1)", [ADVISORY_LOCK_ID]);
@@ -105,6 +121,7 @@ export async function runMigrations({
       .query("select pg_advisory_unlock($1)", [ADVISORY_LOCK_ID])
       .catch(() => undefined);
     await client.end().catch(() => undefined);
+    connection.close();
   }
 }
 

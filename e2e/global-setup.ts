@@ -63,7 +63,7 @@ export default async function globalSetup() {
   // static import that Playwright would compile to require().
   const { runMigrations } = await import("../db/migrate.mjs");
 
-  await runMigrations({ connectionString: e2eDatabaseUrl });
+  await runMigrations({ connectionString: e2eDatabaseUrl, env: {} });
 
   await rm(e2eDataDir, { force: true, recursive: true });
 }

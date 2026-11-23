@@ -6,8 +6,10 @@ import pg, {
   type QueryResultRow,
 } from "pg";
 
-import { getEnv } from "../utils/env.ts";
+import { readCloudSqlSettings } from "../../../db/cloud-sql.mjs";
+import { type EnvSource, getEnv, readEnv } from "../utils/env.ts";
 import { requireConfigValue } from "../services/service-config.ts";
+import { createCloudSqlPool } from "./cloud-sql-pool.ts";
 
 declare global {
   var __signudocPgPool: Pool | undefined;
@@ -18,6 +20,20 @@ declare global {
 pg.types.setTypeParser(20, (value) => Number.parseInt(value, 10));
 
 let cachedPool: Pool | null = null;
+
+/**
+ * DATABASE_POOL_MAX caps the connections one app instance holds. Unset, it
+ * is 10 in production and 5 elsewhere.
+ */
+export function resolvePoolMax(env: EnvSource = process.env): number {
+  const configured = Number(readEnv(env, "DATABASE_POOL_MAX"));
+
+  if (Number.isInteger(configured) && configured >= 1) {
+    return configured;
+  }
+
+  return env.NODE_ENV === "production" ? 10 : 5;
+}
 
 export type DbExecutor = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 export type DbPool = Pool;
@@ -33,19 +49,23 @@ export function getDb(): Pool {
   }
 
   const isOnVercel = process.env.VERCEL === "1";
-  const pool = new Pool({
+  const connectionString = requireConfigValue(
+    "database",
+    "DATABASE_URL",
+    getEnv().databaseUrl,
+  );
+  const options = {
     application_name: "signudoc",
-    connectionString: requireConfigValue(
-      "database",
-      "DATABASE_URL",
-      getEnv().databaseUrl,
-    ),
     connectionTimeoutMillis: 10_000,
     // A Vercel function instance is suspended between requests, so idle
     // connections are released quickly there instead of being left to die.
     idleTimeoutMillis: isOnVercel ? 5_000 : 30_000,
-    max: process.env.NODE_ENV === "production" ? 10 : 5,
-  });
+    max: resolvePoolMax(),
+  };
+  const cloudSql = readCloudSqlSettings();
+  const pool = cloudSql
+    ? createCloudSqlPool(cloudSql, connectionString, options)
+    : new Pool({ ...options, connectionString });
 
   pool.on("error", (error) => {
     console.error("[db] Postgres pool error", error);
